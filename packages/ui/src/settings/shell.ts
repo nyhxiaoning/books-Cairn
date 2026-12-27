@@ -6,11 +6,6 @@
  * `bun run dev` passes nothing here and the pages that need it say so instead
  * of pretending the controls work.
  */
-import type { Locale } from '../i18n/locale';
-
-/** Which language a book is read aloud in. `follow` uses the book's own. */
-export type NarrationLanguage = 'follow' | Locale;
-
 /** Mirrors `ProviderId` in the desktop app's `shared/providers.ts`. */
 export type ProviderId = string;
 
@@ -63,57 +58,7 @@ export interface ModelStatus {
 
 export interface ShellPrefs {
   readonly providers: Readonly<Record<string, ProviderProfile | undefined>>;
-  readonly generationProvider: ProviderId;
-  /** `inherit` puts the companion on whatever generation uses. */
-  readonly chatProvider: ProviderId | 'inherit';
-  /** Empty means the selected chat provider's default model. */
-  readonly chatModel: string;
-  readonly narration: NarrationLanguage;
-  /** Voice id per language, e.g. `en-US-AndrewNeural`. */
-  readonly voices: Readonly<Record<Locale, string>>;
-  /** Whether newly imported books should synthesize MP3 narration. */
-  readonly generateAudio: boolean;
-  readonly wereadKey: string;
-  readonly trace: boolean;
-}
-
-export interface VoiceOption {
-  readonly id: string;
-  /** Already in the reader's language — the main process does not translate. */
-  readonly label: string;
-}
-
-export type SyncState = 'disabled' | 'idle' | 'syncing' | 'success' | 'error' | 'conflict';
-export type SyncProgressPhase = 'manifest' | 'uploading' | 'downloading' | 'installing' | 'complete';
-
-export interface SyncProgress {
-  readonly totalBooks: number;
-  readonly completedBooks: number;
-  readonly currentBookIndex: number;
-  readonly currentBookId: string;
-  readonly currentBookTitle: string;
-  readonly phase: SyncProgressPhase;
-  readonly completedResources: number;
-  readonly totalResources: number;
-  readonly currentResourcePath?: string;
-}
-
-export interface SyncStatusView {
-  readonly state: SyncState;
-  readonly lastSuccessAt?: string;
-  readonly failedBookIds: readonly string[];
-  readonly message?: string;
-  readonly progress?: SyncProgress;
-}
-
-export interface SyncSettings {
-  readonly workerUrl: string;
-  readonly username: string;
-  readonly status: SyncStatusView;
-  readonly configure: (workerUrl: string) => Promise<SyncStatusView | undefined>;
-  readonly login: (username: string, password: string) => Promise<void>;
-  readonly logout: () => Promise<void>;
-  readonly syncBook: (bookId: string, overwrite?: boolean) => Promise<void>;
+  readonly provider: ProviderId;
 }
 
 export interface ShellSettings {
@@ -123,21 +68,7 @@ export interface ShellSettings {
   readonly setProvider: (id: ProviderId, patch: Partial<ProviderProfile>) => void;
   /** Every provider the panel can offer, in display order. */
   readonly providers: readonly ProviderInfo[];
-  /** Voices the narrator offers, per language. */
-  readonly voicesFor: (locale: Locale) => readonly VoiceOption[];
   /** What the model settings currently resolve to. */
   readonly modelStatus?: ModelStatus;
   readonly recheckModel: () => void;
-  /**
-   * Speak a sample in that voice's own language — never a Chinese sentence in
-   * an English voice, which is the noise this whole split exists to avoid.
-   */
-  readonly previewVoice: (locale: Locale) => void;
-  readonly previewing?: Locale;
-  readonly dataDir: string;
-  /** Recording model calls is for debugging a prompt, so only a dev build offers it. */
-  readonly devBuild: boolean;
-  readonly revealDataDir: () => void;
-  readonly clearCache: () => Promise<void>;
-  readonly sync: SyncSettings;
 }

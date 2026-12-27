@@ -12,6 +12,7 @@
 
 import type { ContentLocale } from '../parse/language';
 import type { SourceKind } from '../types';
+export type { ImportedBook } from '../types';
 
 /**
  * What a run is worth, recorded rather than recomputed.

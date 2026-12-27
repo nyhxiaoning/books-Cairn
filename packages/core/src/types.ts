@@ -33,6 +33,15 @@ export interface ParsedBook {
   readonly language: ContentLocale;
 }
 
+/** Persisted metadata for an imported book; chapter text lives in its own file. */
+export interface ImportedBook {
+  readonly id: string;
+  readonly title: string;
+  readonly author?: string;
+  readonly importedAt: string;
+  readonly chapterCount: number;
+}
+
 /** Map-stage output: one chapter compressed. Every downstream stage reads this, never the raw text. */
 export interface ChapterNote {
   readonly idx: number;

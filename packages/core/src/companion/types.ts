@@ -44,7 +44,8 @@ export type ChatMessage =
   | { readonly id: string; readonly role: 'tool'; readonly text: string; readonly at: string; readonly name: string; readonly resultId: string };
 
 export interface ChatSession {
-  readonly pathGeneratedAt: string;
+  /** Read only to migrate legacy archives; new sessions are keyed by book id. */
+  readonly pathGeneratedAt?: string;
   readonly messages: readonly ChatMessage[];
   readonly evidence: readonly EvidenceRecord[];
 }

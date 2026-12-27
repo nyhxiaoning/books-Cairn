@@ -4,10 +4,10 @@
  * both go through it, so a book made by either is the same book to the player.
  * The file layout itself is `store/library.ts`, which the webview can import.
  */
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import type { Chapter, ChapterNote, NodeDeck, Path } from '../types';
+import type { Chapter, ChapterNote, ImportedBook, NodeDeck, ParsedBook, Path } from '../types';
 import {
   audioFile, bookDir, bookFile, type DeckIndex, deckFile, deckIndexFile, isBookId,
   LIBRARY_INDEX, type LibraryEntry, type LibrarySyncFile, normalizeEntry,
@@ -20,6 +20,15 @@ export interface Library {
   cacheDir(bookId: string): string;
 
   list(): Promise<readonly LibraryEntry[]>;
+  listImported(): Promise<readonly ImportedBook[]>;
+  installImported(book: ParsedBook, entry: ImportedBook): Promise<
+    | { readonly status: 'imported'; readonly book: ImportedBook }
+    | { readonly status: 'already_exists'; readonly book: ImportedBook }
+  >;
+  removeImported(bookId: string): Promise<boolean>;
+  renameImported(bookId: string, title: string): Promise<ImportedBook | undefined>;
+  readImported(bookId: string): Promise<ImportedBook | undefined>;
+  loadImportedChapters(bookId: string): Promise<readonly Chapter[]>;
   /** Put the path on disk and make the book openable, before a single deck exists. */
   installPath(
     path: Path, notes: readonly ChapterNote[], chapters: readonly Chapter[], entry: LibraryEntry,
@@ -50,6 +59,20 @@ export interface Library {
 }
 
 const APP_DIR = 'Cairn';
+const IMPORT_INDEX = 'imported-books.json';
+
+function isImportedBook(value: unknown): value is ImportedBook {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const book = value as Record<string, unknown>;
+  return typeof book.id === 'string'
+    && isBookId(book.id)
+    && typeof book.title === 'string'
+    && typeof book.importedAt === 'string'
+    && typeof book.chapterCount === 'number'
+    && Number.isSafeInteger(book.chapterCount)
+    && book.chapterCount >= 0
+    && (book.author === undefined || typeof book.author === 'string');
+}
 
 /**
  * `~/Library/Application Support/Cairn` on macOS, `%APPDATA%\Cairn` on Windows,
@@ -128,10 +151,174 @@ export function openLibrary(root: string): Library {
     return entry;
   });
 
+  const readChapters = (bookId: string): Promise<Chapter[]> =>
+    json<Chapter[]>(bookFile(bookId, 'chapters.json'));
+
+  const listImported = async (): Promise<ImportedBook[]> => {
+    let contents: string;
+    try {
+      contents = await readFile(at(IMPORT_INDEX), 'utf8');
+    } catch (cause) {
+      if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return [];
+      throw new Error('read_imported_book_index_failed', { cause });
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(contents);
+    } catch (cause) {
+      throw new Error('invalid_imported_book_index', { cause });
+    }
+    if (!Array.isArray(value) || !value.every(isImportedBook)) {
+      throw new Error('invalid_imported_book_index');
+    }
+    return value;
+  };
+
+  const rejectImportSymlinks = async (bookId: string): Promise<void> => {
+    for (const path of [at('books'), dirOf(bookId), at(join(bookDir(bookId), 'import'))]) {
+      try {
+        const info = await lstat(path);
+        if (info.isSymbolicLink()) throw new Error('symlinked_import_path');
+        if (!info.isDirectory()) throw new Error('invalid_import_path');
+      } catch (cause) {
+        if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') continue;
+        throw cause;
+      }
+    }
+  };
+
   return {
     root,
     cacheDir: (bookId) => at(join('.cache', bookId)),
     list,
+    listImported,
+
+    installImported(book, entry) {
+      if (!isBookId(entry.id) || entry.chapterCount !== book.chapters.length) {
+        throw new Error('invalid_imported_book');
+      }
+      return serialize(async () => {
+        const imports = await listImported();
+        const existing = imports.find((item) => item.id === entry.id);
+        if (existing) return { status: 'already_exists', book: existing };
+
+        await rejectImportSymlinks(entry.id);
+        const chapterFile = at(bookFile(entry.id, 'import/chapters.json'));
+        let chapterFileExists = false;
+        try {
+          await stat(chapterFile);
+          chapterFileExists = true;
+        } catch (cause) {
+          if (!(cause instanceof Error && 'code' in cause && cause.code === 'ENOENT')) throw cause;
+        }
+        if (chapterFileExists) throw new Error('orphaned_import_chapters');
+
+        const importDir = at(bookFile(entry.id, 'import'));
+        let importDirExisted = false;
+        try {
+          await lstat(importDir);
+          importDirExisted = true;
+        } catch (cause) {
+          if (!(cause instanceof Error && 'code' in cause && cause.code === 'ENOENT')) throw cause;
+        }
+        await mkdir(importDir, { recursive: true });
+        await writeAtomic(chapterFile, JSON.stringify(book.chapters));
+        try {
+          await writeAtomic(at(IMPORT_INDEX), JSON.stringify([
+            entry, ...imports.filter((item) => item.id !== entry.id),
+          ]));
+        } catch (cause) {
+          const rollbackErrors: unknown[] = [];
+          try {
+            await rm(chapterFile, { force: true });
+          } catch (rollbackCause) {
+            rollbackErrors.push(rollbackCause);
+          }
+          if (!importDirExisted) {
+            try {
+              await rmdir(importDir);
+            } catch (rollbackCause) {
+              rollbackErrors.push(rollbackCause);
+            }
+          }
+          if (rollbackErrors.length > 0) {
+            throw new AggregateError([cause, ...rollbackErrors], 'install_imported_rollback_failed');
+          }
+          throw cause;
+        }
+        forget(entry.id);
+        return { status: 'imported', book: entry };
+      });
+    },
+
+    removeImported(bookId) {
+      if (!isBookId(bookId)) throw new Error('invalid_book_id');
+      return serialize(async () => {
+        const imports = await listImported();
+        if (!imports.some((item) => item.id === bookId)) return false;
+        const importDir = at(bookFile(bookId, 'import'));
+        const stagedDir = `${importDir}.removing-${crypto.randomUUID()}`;
+        let staged = false;
+        try {
+          try {
+            await rename(importDir, stagedDir);
+            staged = true;
+          } catch (cause) {
+            if (!(cause instanceof Error && 'code' in cause && cause.code === 'ENOENT')) throw cause;
+          }
+
+          await writeAtomic(
+            at(IMPORT_INDEX),
+            JSON.stringify(imports.filter((item) => item.id !== bookId)),
+          );
+        } catch (cause) {
+          const rollbackErrors: unknown[] = [];
+          try {
+            await writeAtomic(at(IMPORT_INDEX), JSON.stringify(imports));
+          } catch (rollbackCause) {
+            rollbackErrors.push(rollbackCause);
+          }
+          if (staged) {
+            try {
+              await rename(stagedDir, importDir);
+            } catch (rollbackCause) {
+              rollbackErrors.push(rollbackCause);
+            }
+          }
+          if (rollbackErrors.length > 0) {
+            throw new AggregateError([cause, ...rollbackErrors], 'remove_imported_rollback_failed');
+          }
+          throw cause;
+        }
+        forget(bookId);
+        if (staged) await rm(stagedDir, { recursive: true });
+        return true;
+      });
+    },
+
+    renameImported(bookId, title) {
+      if (!isBookId(bookId)) throw new Error('invalid_book_id');
+      return serialize(async () => {
+        const imports = await listImported();
+        const current = imports.find((item) => item.id === bookId);
+        if (!current) return undefined;
+        const updated = { ...current, title };
+        await writeAtomic(at(IMPORT_INDEX), JSON.stringify(
+          imports.map((item) => item.id === bookId ? updated : item),
+        ));
+        return updated;
+      });
+    },
+
+    async readImported(bookId) {
+      if (!isBookId(bookId)) return undefined;
+      return (await listImported()).find((item) => item.id === bookId);
+    },
+
+    async loadImportedChapters(bookId) {
+      if (!isBookId(bookId)) return [];
+      return json<Chapter[]>(bookFile(bookId, 'import/chapters.json')).catch(() => []);
+    },
 
     async installPath(path, notes, chapters, entry) {
       // Decks and audio go, not the directory: a re-run at another budget need
@@ -218,7 +405,7 @@ export function openLibrary(root: string): Library {
     loadPath: (bookId) => json<Path>(bookFile(bookId, 'path.json')),
     loadNotes: (bookId) => json<ChapterNote[]>(bookFile(bookId, 'notes.json')),
     async loadChapter(bookId, idx) {
-      const chapters = await json<Chapter[]>(bookFile(bookId, 'chapters.json')).catch(() => []);
+      const chapters = await readChapters(bookId).catch(() => []);
       return chapters.find((c) => c.idx === idx);
     },
 

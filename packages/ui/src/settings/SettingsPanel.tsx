@@ -2,22 +2,17 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { useUi } from './SettingsProvider';
 import { ModelsPage } from './ModelsPage';
-import {
-  AppearancePage, DataPage, GeneralPage, NarrationPage, PlaybackPage, WereadPage,
-} from './pages';
+import { AppearancePage, GeneralPage } from './pages';
 import type { ShellSettings } from './shell';
-import {
-  BookMark, CacheMark, GearMark, ModelMark, PaletteMark, PlaybackMark, WaveMark,
-} from './icons';
-import { SyncPage } from './SyncPage';
+import { GearMark, ModelMark, PaletteMark } from './icons';
 
 export const SETTINGS_TABS = [
-  'general', 'appearance', 'playback', 'models', 'narration', 'weread', 'sync', 'data',
+  'general', 'appearance', 'models',
 ] as const;
 
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
-type Group = 'app' | 'reading' | 'generation';
+type Group = 'app' | 'agent';
 
 const PAGES: readonly {
   readonly tab: SettingsTab;
@@ -26,15 +21,10 @@ const PAGES: readonly {
 }[] = [
   { tab: 'general', group: 'app', Icon: GearMark },
   { tab: 'appearance', group: 'app', Icon: PaletteMark },
-  { tab: 'playback', group: 'reading', Icon: PlaybackMark },
-  { tab: 'models', group: 'generation', Icon: ModelMark },
-  { tab: 'narration', group: 'reading', Icon: WaveMark },
-  { tab: 'weread', group: 'reading', Icon: BookMark },
-  { tab: 'sync', group: 'app', Icon: CloudMark },
-  { tab: 'data', group: 'generation', Icon: CacheMark },
+  { tab: 'models', group: 'agent', Icon: ModelMark },
 ];
 
-const GROUPS: readonly Group[] = ['app', 'reading', 'generation'];
+const GROUPS: readonly Group[] = ['app', 'agent'];
 
 /**
  * Settings: a left column of pages, a right column of rows.
@@ -140,12 +130,7 @@ export function SettingsPanel({
           <div className="set-scroll">
             {tab === 'general' && <GeneralPage />}
             {tab === 'appearance' && <AppearancePage />}
-            {tab === 'playback' && <PlaybackPage />}
             {tab === 'models' && <ModelsPage shell={shell} />}
-            {tab === 'narration' && <NarrationPage shell={shell} />}
-            {tab === 'weread' && <WereadPage shell={shell} />}
-            {tab === 'sync' && <SyncPage shell={shell} />}
-            {tab === 'data' && <DataPage shell={shell} />}
           </div>
         </div>
       </div>
@@ -157,14 +142,6 @@ function CloseMark(): ReactElement {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
       <path d="M6 6l12 12M18 6L6 18" />
-    </svg>
-  );
-}
-
-function CloudMark(): ReactElement {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-      <path d="M7 18h10a4 4 0 0 0 .7-7.94A6 6 0 0 0 6.2 8.8 4.5 4.5 0 0 0 7 18Z" />
     </svg>
   );
 }
