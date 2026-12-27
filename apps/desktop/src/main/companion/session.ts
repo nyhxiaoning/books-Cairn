@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { bookFile, isBookId } from '@cairn/core/store/library';
-import type { ChatSession } from '@cairn/core/companion/types';
+import type { ChatMessage, ChatSession, Citation, EvidenceRecord } from '@cairn/core/companion/types';
 
 interface ChatArchive {
   readonly version: 1;
-  readonly sessions: readonly ChatSession[];
+  readonly sessions: readonly unknown[];
 }
 
 export class SessionError extends Error {
@@ -17,29 +17,43 @@ export class SessionError extends Error {
 }
 
 const chatPath = (root: string, bookId: string): string => join(root, bookFile(bookId, 'chat.json'));
-const empty = (pathGeneratedAt: string): ChatSession => ({ pathGeneratedAt, messages: [], evidence: [] });
-
-function validSession(value: unknown): value is ChatSession {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Partial<ChatSession>;
-  return typeof candidate.pathGeneratedAt === 'string'
-    && Array.isArray(candidate.messages)
-    && candidate.messages.every((message: unknown) => {
-      if (typeof message !== 'object' || message === null) return false;
-      const item = message as Record<string, unknown>;
-      return typeof item.id === 'string' && typeof item.text === 'string'
-        && typeof item.at === 'string' && (item.role === 'user' || item.role === 'assistant' || item.role === 'tool')
-        && (item.role !== 'assistant' || (Array.isArray(item.citations)
-          && (item.options === undefined || (Array.isArray(item.options) && item.options.every((option: unknown) => typeof option === 'string')))))
-        && (item.role !== 'tool' || (typeof item.name === 'string' && typeof item.resultId === 'string'));
-    })
-    && Array.isArray(candidate.evidence)
-    && candidate.evidence.every((record: unknown) => {
-      if (typeof record !== 'object' || record === null) return false;
-      const item = record as Record<string, unknown>;
-      return typeof item.resultId === 'string' && Array.isArray(item.refs)
-        && (item.source === 'book' || item.source === 'web' || item.source === 'shelf');
+function legacySession(value: unknown): ChatSession | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (!Array.isArray(candidate.messages) || !Array.isArray(candidate.evidence)) return undefined;
+  const evidence: EvidenceRecord[] = candidate.evidence.flatMap((item): EvidenceRecord[] => {
+    if (typeof item !== 'object' || item === null) return [];
+    const record = item as Record<string, unknown>;
+    if (typeof record.resultId !== 'string' || !Array.isArray(record.refs)) return [];
+    const refs = record.refs.flatMap((ref) => {
+      if (typeof ref !== 'object' || ref === null) return [];
+      const row = ref as Record<string, unknown>;
+      return Number.isSafeInteger(row.chapter) && typeof row.title === 'string'
+        ? [{ chapter: row.chapter as number, title: row.title }] : [];
     });
+    return record.source === 'book' && refs.length > 0 ? [{ resultId: record.resultId, source: 'book', refs }] : [];
+  });
+  const messages: ChatMessage[] = candidate.messages.flatMap((item): ChatMessage[] => {
+    if (typeof item !== 'object' || item === null) return [];
+    const row = item as Record<string, unknown>;
+    if (typeof row.id !== 'string' || typeof row.text !== 'string' || typeof row.at !== 'string') return [];
+    if (row.role === 'user') return [{ id: row.id, role: 'user', text: row.text, at: row.at,
+      ...(typeof row.selection === 'string' ? { selection: row.selection } : {}) }];
+    if (row.role !== 'assistant') return [];
+    const citations: Citation[] = Array.isArray(row.citations) ? row.citations.flatMap((item) => {
+      if (typeof item !== 'object' || item === null) return [];
+      const citation = item as Record<string, unknown>;
+      const ref = citation.ref as Record<string, unknown> | undefined;
+      const span = citation.span;
+      if (citation.source !== 'book' || typeof citation.resultId !== 'string' || !Array.isArray(span)
+        || !Number.isInteger(span[0]) || !Number.isInteger(span[1]) || !ref
+        || !Number.isSafeInteger(ref.chapter) || typeof ref.title !== 'string') return [];
+      return [{ span: [span[0] as number, span[1] as number], source: 'book', resultId: citation.resultId,
+        ref: { chapter: ref.chapter as number, title: ref.title } }];
+    }) : [];
+    return [{ id: row.id, role: 'assistant', text: row.text, at: row.at, citations }];
+  });
+  return { messages, evidence };
 }
 
 async function readArchive(root: string, bookId: string): Promise<ChatArchive> {
@@ -51,33 +65,33 @@ async function readArchive(root: string, bookId: string): Promise<ChatArchive> {
     throw cause;
   }
   let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    throw new SessionError('corrupt_archive');
-  }
+  try { value = JSON.parse(raw); } catch { throw new SessionError('corrupt_archive'); }
   if (typeof value !== 'object' || value === null) throw new SessionError('corrupt_archive');
   const archive = value as Partial<ChatArchive>;
-  if (archive.version !== 1 || !Array.isArray(archive.sessions) || !archive.sessions.every(validSession)) {
-    throw new SessionError('corrupt_archive');
-  }
+  if (archive.version !== 1 || !Array.isArray(archive.sessions)) throw new SessionError('corrupt_archive');
   return { version: 1, sessions: archive.sessions };
 }
 
-export async function loadSession(root: string, bookId: string, pathGeneratedAt: string): Promise<ChatSession> {
-  if (!isBookId(bookId)) throw new SessionError('invalid_book_id');
-  const archive = await readArchive(root, bookId);
-  return archive.sessions.find((session) => session.pathGeneratedAt === pathGeneratedAt)
-    ?? empty(pathGeneratedAt);
+function merged(archive: ChatArchive): ChatSession {
+  const sessions = archive.sessions.map(legacySession).filter((item): item is ChatSession => item !== undefined);
+  const messages = sessions.flatMap((session) => session.messages).sort((a, b) => a.at.localeCompare(b.at));
+  const evidence = new Map(sessions.flatMap((session) => session.evidence).map((item) => [item.resultId, item]));
+  return { messages, evidence: [...evidence.values()] };
 }
 
+/** The legacy path argument is accepted for old RPC callers but never selects a session. */
+export async function loadSession(root: string, bookId: string, _legacyPathGeneratedAt?: string): Promise<ChatSession> {
+  if (!isBookId(bookId)) throw new SessionError('invalid_book_id');
+  return merged(await readArchive(root, bookId));
+}
+
+/** The legacy path field is ignored; the archive now holds one conversation per book. */
 export async function saveSession(root: string, bookId: string, session: ChatSession): Promise<void> {
   if (!isBookId(bookId)) throw new SessionError('invalid_book_id');
-  if (!validSession(session)) throw new SessionError('corrupt_archive');
-  const archive = await readArchive(root, bookId);
-  const sessions = [...archive.sessions.filter((item) => item.pathGeneratedAt !== session.pathGeneratedAt), session];
+  await readArchive(root, bookId);
   const target = chatPath(root, bookId);
   const pending = `${target}.${randomUUID()}.tmp`;
-  await writeFile(pending, JSON.stringify({ version: 1, sessions }));
+  const { pathGeneratedAt: _legacyPathGeneratedAt, ...bookSession } = session;
+  await writeFile(pending, JSON.stringify({ version: 1, sessions: [bookSession] }));
   await rename(pending, target);
 }

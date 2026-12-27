@@ -1,16 +1,12 @@
 /** A book, parsed and priced before a single model call, so the budget choice is informed. */
 import { basename } from 'node:path';
-import { bookIdFor } from '@cairn/core/books/builder';
 import { detectFormat, parseBook } from '@cairn/core/parse';
 import { parseNotes } from '@cairn/core/parse/notes';
-import { suggestBudgets, shapeOf } from '@cairn/core/pipeline/budget';
 import { ParseError, type ParsedBook } from '@cairn/core/types';
-import type { BookPreview } from '../shared/types';
-import { voiceFor } from '../shared/settings';
-import { readSettings } from './settings';
+import { bookSlug } from '@cairn/core/store/library';
 import { CairnError } from '@cairn/core/errors';
 
-/** One book, or any number of Markdown notes walked as one path. */
+/** Parse a supported ebook or a selection of Markdown notes for import. */
 export async function readBook(filePaths: readonly string[], signal?: AbortSignal): Promise<ParsedBook> {
   if (signal?.aborted) throw new CairnError('cancelled');
   const formats = filePaths.map((p) => detectFormat(basename(p)));
@@ -32,31 +28,10 @@ export async function readBook(filePaths: readonly string[], signal?: AbortSigna
   return book;
 }
 
-/** What a book's id is derived from. Sorted, so the same notes picked in another order are the same path. */
+/** What a book's id is derived from. Sorted so note selection order does not change it. */
 export function sourceOf(filePaths: readonly string[]): string {
   return [...filePaths].sort().join('\n');
 }
 
-export async function inspect(filePaths: readonly string[], signal?: AbortSignal): Promise<BookPreview> {
-  const book = await readBook(filePaths, signal);
-  // Derived from this book's shape, never a remembered rung: a stored default
-  // went stale the moment a shorter book came along
-  const { choices, recommended } = suggestBudgets(shapeOf(book));
-
-  return {
-    id: bookIdFor(book, sourceOf(filePaths)),
-    filePaths,
-    title: book.title,
-    ...(book.author ? { author: book.author } : {}),
-    chapters: book.chapters.length,
-    words: book.totalWords,
-    narration: voiceFor(await readSettings(), book.language),
-    budgets: choices.map((c) => ({
-      id: c.budget.id,
-      minutes: c.budget.targetMinutes,
-      honest: c.honest,
-      ...(c.honest ? {} : { wordsPerNode: Math.round(c.wordsPerNode) }),
-      recommended: c.budget.id === recommended,
-    })),
-  };
-}
+export const bookIdFor = (book: ParsedBook, sourcePath: string): string =>
+  bookSlug(book.title, (value) => Bun.hash(value).toString(16), sourcePath);

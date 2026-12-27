@@ -1,12 +1,10 @@
 /**
- * The model providers the settings panel offers, built from pi-ai's own catalog.
+ * The model providers available to the Pi-agent, built from pi-ai's own catalog.
  *
  * The catalog is plain data — `flattenModelCatalog` is one `Object.assign` — so
  * reading it costs nothing and needs no pi-ai runtime. Importing it rather than
- * hand-writing a table matters for one field in particular: whether a model can
- * be held to a JSON Schema server-side. Guessing that per vendor was how this
- * table would have gone stale, and a wrong guess is a book's worth of calls
- * treating the schema as a suggestion.
+ * hand-writing a table would drift, so the settings panel offers pi-ai's current
+ * models and lets the user choose among the supported providers.
  *
  * Note the two spellings. OpenAI-shaped APIs report `supportsStrictMode`;
  * Anthropic reports `supportsStrictTools`. Reading only the first marks every
@@ -60,10 +58,7 @@ export interface Provider {
 
 /**
  * What the catalog cannot know: where a human goes for a key, and which model to
- * start on. The catalog lists models but does not rank them, and its first
- * constrained entry alphabetically is `gpt-4` — old and dear. These are picked for
- * a station's worth of structured output: fast, current, cheap enough to run a
- * hundred times per book. `providers.test.ts` fails if a pi-ai upgrade retires one.
+ * start on. These defaults are practical starting points and remain overridable.
  */
 interface Chrome {
   readonly label: string;
@@ -172,13 +167,10 @@ export const PROVIDERS: readonly Provider[] = PROVIDER_IDS.map((id) => {
 });
 
 /**
- * What the settings panel offers: constrained models only, and a vendor only if
- * it has one. Read from the catalog on every build, so a pi-ai upgrade that adds
- * strict support brings a vendor back with no change here.
+ * What the settings panel offers: every catalogued model and each provider that
+ * has at least one model, plus custom endpoints.
  */
 export const OFFERED_PROVIDERS: readonly Provider[] = PROVIDERS
-  // A signed-in account's models carry no strict flag, and llm-space offers them all
-  .map((provider) => (provider.signIn ? provider : { ...provider, models: provider.models.filter((m) => m.strict) }))
   .filter((provider) => provider.needsBaseUrl || provider.models.length > 0);
 
 export function providerById(id: ProviderId): Provider | undefined {

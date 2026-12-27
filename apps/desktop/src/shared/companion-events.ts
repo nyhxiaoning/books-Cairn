@@ -1,10 +1,17 @@
 import type { ChatMessage } from '@cairn/core/companion/types';
-import type { RequestParams } from './schema';
+import type { UiLocale } from './settings';
 
 export type AssistantChatMessage = Extract<ChatMessage, { readonly role: 'assistant' }>;
 
 /** What the webview sent, plus the cancellation only the main process holds. */
-export type RunTurnInput = RequestParams<'chatSend'> & { readonly signal?: AbortSignal };
+export interface RunTurnInput {
+  readonly turnId: string;
+  readonly bookId: string;
+  readonly question: string;
+  readonly locale: UiLocale;
+  readonly selection?: string;
+  readonly signal?: AbortSignal;
+}
 
 interface EventBase {
   readonly turnId: string;

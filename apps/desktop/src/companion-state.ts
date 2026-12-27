@@ -14,10 +14,10 @@ export function emptyCompanionView(bookId: string): CompanionViewState {
   return { bookId, messages: [] };
 }
 
-export function beginCompanionTurn(
-  state: CompanionViewState, turnId: string, question: string, selection?: string, atNode?: string,
-): CompanionViewState {
-  const user: ChatMessage = { id: turnId, role: 'user', text: question, at: new Date().toISOString(), selection, atNode };
+export function beginCompanionTurn(state: CompanionViewState, turnId: string, question: string): CompanionViewState {
+  const user: ChatMessage = {
+    id: turnId, role: 'user', text: question, at: new Date().toISOString(),
+  };
   return { ...state, messages: [...state.messages, user], pendingTurn: turnId, draft: undefined, error: undefined, errorCode: undefined };
 }
 

@@ -1,41 +1,16 @@
-import type { BudgetId } from '@cairn/core/pipeline/budget';
-import type { ContentLocale } from './settings';
+import type { ImportedBook } from '@cairn/core/types';
 
-/** Parse-only summary shown before any model call, so the budget choice is informed. */
+export type ImportedBookInstall =
+  | { readonly status: 'imported'; readonly book: ImportedBook }
+  | { readonly status: 'already_exists'; readonly book: ImportedBook };
+
+/** Parse-only summary shown before the reader confirms a local import. */
 export interface BookPreview {
   readonly id: string;
-  /** One book, or several Markdown notes. */
-  readonly filePaths: readonly string[];
+  readonly importToken: string;
   readonly title: string;
   readonly author?: string;
-  readonly chapters: number;
-  readonly words: number;
-  /**
-   * What this book will be read aloud in, decided before a single model call.
-   * Shown at the same point the budget is chosen: a book about to be narrated
-   * in the wrong language is worth catching before paying for it, not after.
-   */
-  readonly narration: { readonly locale: ContentLocale; readonly voice: string };
-  /**
-   * Numbers, not sentences. `ReadingBudget.label` is composed for the terminal
-   * tool and is Chinese either way; the player words these itself.
-   */
-  readonly budgets: readonly {
-    id: BudgetId;
-    minutes: number;
-    honest: boolean;
-    /** Present only when the rung would flatten this book: words per station. */
-    wordsPerNode?: number;
-    recommended: boolean;
-  }[];
+  readonly chapterCount: number;
 }
 
-/** What WeChat Reading adds to a shelf row. `cover` is relative to the library root. */
-export interface BookMeta {
-  readonly cover?: string;
-  readonly intro?: string;
-  /** WeChat Reading's recommendation score, 0–100. */
-  readonly rating?: number;
-}
-
-export type { DeckStatus, Progress } from '@cairn/core/books/progress';
+export type { ImportedBook };
