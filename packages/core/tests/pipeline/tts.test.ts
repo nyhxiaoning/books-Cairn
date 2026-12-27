@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { alignSentences, assembleDeck, estimateNarration, parseSrt } from '../../src/pipeline/tts';
+import {
+  alignSentences, assembleDeck, draftFromEditedScript, draftFromNodeDeck, estimateNarration, parseSrt,
+} from '../../src/pipeline/tts';
 import type { DraftDeck } from '../../src/types';
 
 const SRT = `1
@@ -89,16 +91,16 @@ describe('语速常数', () => {
   });
 });
 
-describe('assembleDeck', () => {
-  const draft: DraftDeck = {
-    nodeId: 'n0',
-    sentences: ['锚定效应是指人们过度依赖最先接触到的信息。', '受试者先转一个做过手脚的轮盘。'],
-    slides: [
-      { slide: { layout: 'title', title: '锚定' }, atSentence: 0 },
-      { slide: { layout: 'points', heading: '要点', points: ['先入为主'] }, atSentence: 1 },
-    ],
-  };
+const draft: DraftDeck = {
+  nodeId: 'n0',
+  sentences: ['锚定效应是指人们过度依赖最先接触到的信息。', '受试者先转一个做过手脚的轮盘。'],
+  slides: [
+    { slide: { layout: 'title', title: '锚定' }, atSentence: 0 },
+    { slide: { layout: 'points', heading: '要点', points: ['先入为主'] }, atSentence: 1 },
+  ],
+};
 
+describe('assembleDeck', () => {
   test('把幻灯钉在它那句话的起点上', () => {
     const deck = assembleDeck(draft, parseSrt(SRT), '/tmp/n0.mp3');
     expect(deck.slides[0]!.atMs).toBe(deck.narration[0]!.startMs);
@@ -121,6 +123,50 @@ describe('assembleDeck', () => {
 
   test('没有字幕就报错，而不是产出一个没有时间轴的 deck', () => {
     expect(() => assembleDeck(draft, [], '/tmp/n0.mp3')).toThrow();
+  });
+});
+
+describe('draftFromNodeDeck', () => {
+  test('recovers the narration text and slide sentence anchors', () => {
+    const deck = assembleDeck(draft, parseSrt(SRT), '/tmp/n0.mp3');
+
+    expect(draftFromNodeDeck(deck)).toEqual(draft);
+  });
+
+  test('rejects decks without reusable narration cues', () => {
+    const deck = assembleDeck(draft, parseSrt(SRT), '/tmp/n0.mp3');
+
+    expect(() => draftFromNodeDeck({ ...deck, narration: [] })).toThrow('tts_unaligned');
+  });
+});
+
+describe('draftFromEditedScript', () => {
+  const fourSentenceDeck = estimateNarration({
+    nodeId: 'n0',
+    sentences: ['一。', '二。', '三。', '四。'],
+    slides: [
+      { slide: { layout: 'title', title: '开始' }, atSentence: 0 },
+      { slide: { layout: 'title', title: '结束' }, atSentence: 3 },
+    ],
+  }, 'zh');
+
+  test('splits English and Chinese sentences while preserving punctuation', () => {
+    const revised = draftFromEditedScript(
+      fourSentenceDeck,
+      'First sentence. Second sentence!\n第三句。',
+    );
+
+    expect(revised.sentences).toEqual(['First sentence.', 'Second sentence!', '第三句。']);
+  });
+
+  test('maps existing slide anchors by their relative sentence positions', () => {
+    const revised = draftFromEditedScript(fourSentenceDeck, 'First. Last!');
+
+    expect(revised.slides.map((slide) => slide.atSentence)).toEqual([0, 1]);
+  });
+
+  test('rejects a script with no narration sentences', () => {
+    expect(() => draftFromEditedScript(fourSentenceDeck, ' \n ')).toThrow('tts_unaligned');
   });
 });
 

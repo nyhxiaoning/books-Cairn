@@ -138,6 +138,13 @@ describe('installDeck', () => {
     ) as NodeDeck;
     expect(saved.audioPath).toBeUndefined();
   });
+
+  test('loadDeck reads one saved station', async () => {
+    await lib.installPath(path(1), notes, chapters, entry());
+    await lib.installDeck('b1', silentDeck('n0'), join(DIR, 'missing-cache'));
+
+    expect(await lib.loadDeck('b1', 'n0')).toEqual(silentDeck('n0'));
+  });
 });
 
 describe('索引写入', () => {

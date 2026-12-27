@@ -8,6 +8,7 @@ import { payloadOf } from '../../src/errors';
 import { LlmError, type LlmProvider, type LlmRequest } from '../../src/llm/types';
 import { DEFAULT_VOICE, type Narrator, type TtsOptions } from '../../src/pipeline/tts';
 import { type Library, openLibrary } from '../../src/store/library-disk';
+import { audioFile } from '../../src/store/library';
 import type { DraftDeck, NodeDeck, ParsedBook, Path } from '../../src/types';
 
 const book: ParsedBook = {
@@ -59,7 +60,20 @@ function narrator(): Narrator & { voices: string[]; readyCalls: number } {
     async speak(draft: DraftDeck, audioPath: string, options?: TtsOptions): Promise<NodeDeck> {
       voices.push(options?.voice ?? DEFAULT_VOICE);
       await Bun.write(audioPath, 'mp3');
-      return { nodeId: draft.nodeId, slides: [], narration: [], audioPath, durationMs: 90_000 };
+      const durationMs = 90_000;
+      const sentenceDuration = durationMs / Math.max(1, draft.sentences.length);
+      const narration = draft.sentences.map((text, index) => ({
+        text, startMs: index * sentenceDuration, endMs: (index + 1) * sentenceDuration,
+      }));
+      return {
+        nodeId: draft.nodeId,
+        slides: draft.slides.map(({ slide, atSentence }) => ({
+          ...slide, atMs: narration[atSentence]?.startMs ?? 0,
+        })),
+        narration,
+        audioPath,
+        durationMs,
+      };
     },
   };
 }
@@ -111,6 +125,29 @@ describe('generate', () => {
     const path = await library.loadPath(entry.id);
     const deck = JSON.parse(await Bun.file(join(library.root, `books/${entry.id}/decks/${path.nodes[0]?.id}.json`)).text()) as NodeDeck;
     expect(deck.audioPath).toBeUndefined();
+  });
+
+  test('generates MP3s from saved station scripts without rerunning the model', async () => {
+    const { entry, settled } = await builder.generate(book, '/books/silent-audio.txt', 'brief', {
+      generateAudio: false,
+    });
+    await settled;
+    requests.length = 0;
+    const path = await library.loadPath(entry.id);
+
+    const result = await builder.generateMissingAudio(entry.id);
+
+    expect(result).toEqual({ complete: true, generated: 4, failed: 0 });
+    expect(requests).toHaveLength(0);
+    expect(voices).toHaveLength(4);
+    const first = path.nodes[0];
+    if (!first) throw new Error('expected a station');
+    const deck = await library.loadDeck(entry.id, first.id);
+    expect(deck.audioPath).toBe(`audio/${first.id}.mp3`);
+    expect(await Bun.file(join(library.root, audioFile(entry.id, first.id))).text()).toBe('mp3');
+    expect((await library.list()).find((item) => item.id === entry.id))
+      .toMatchObject({ audioEnabled: true, complete: true, minutes: 6 });
+    expect((await library.loadPath(entry.id)).totalMinutes).toBe(6);
   });
 
   test('ends the path with the recap station', async () => {
@@ -179,6 +216,58 @@ describe('generate', () => {
     await settled;
     expect(await Bun.file(join(library.cacheDir(entry.id), 'map.json')).exists()).toBe(true);
     expect(await Bun.file(join(library.cacheDir(entry.id), 'decks-brief.json')).exists()).toBe(true);
+  });
+});
+
+describe('updateStationScript', () => {
+  test('rebuilds only the selected station from edited text without an LLM call', async () => {
+    const { entry, settled } = await builder.generate(book, '/books/edited.txt', 'brief', {
+      generateAudio: false,
+    });
+    await settled;
+    const path = await library.loadPath(entry.id);
+    const selected = path.nodes[0];
+    const other = path.nodes[1];
+    if (!selected || !other) throw new Error('expected stations');
+    const otherBefore = await library.loadDeck(entry.id, other.id);
+    requests.length = 0;
+
+    const updated = await builder.updateStationScript(entry.id, selected.id, '改写第一句。新增第二句。');
+
+    expect(updated.narration.map((cue) => cue.text)).toEqual(['改写第一句。', '新增第二句。']);
+    expect(updated.audioPath).toBe(`audio/${selected.id}.mp3`);
+    expect(await Bun.file(join(library.root, audioFile(entry.id, selected.id))).text()).toBe('mp3');
+    expect(await library.loadDeck(entry.id, other.id)).toEqual(otherBefore);
+    expect(requests).toHaveLength(0);
+    expect(voices).toEqual(['zh-CN-XiaoxiaoNeural']);
+    expect((await library.list()).find((item) => item.id === entry.id)?.audioEnabled).toBe(false);
+  });
+
+  test('keeps the installed script and MP3 when synthesis fails', async () => {
+    const { entry, settled } = await builder.generate(book, '/books/failed-edit.txt', 'brief');
+    await settled;
+    const path = await library.loadPath(entry.id);
+    const selected = path.nodes[0];
+    if (!selected) throw new Error('expected a station');
+    const beforeDeck = await library.loadDeck(entry.id, selected.id);
+    const beforeAudio = await Bun.file(join(library.root, audioFile(entry.id, selected.id))).text();
+    const failingNarrator: Narrator = {
+      ...narrator(),
+      async speak() { throw new Error('narration unavailable'); },
+    };
+    const failingBuilder = createBookBuilder({
+      library,
+      narrator: failingNarrator,
+      providerFor: async () => model(),
+      voiceFor: async () => 'en-US-AvaNeural',
+    });
+
+    const failure = await failingBuilder.updateStationScript(entry.id, selected.id, 'New script.')
+      .then(() => undefined, (cause: unknown) => cause);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(await library.loadDeck(entry.id, selected.id)).toEqual(beforeDeck);
+    expect(await Bun.file(join(library.root, audioFile(entry.id, selected.id))).text()).toBe(beforeAudio);
   });
 });
 

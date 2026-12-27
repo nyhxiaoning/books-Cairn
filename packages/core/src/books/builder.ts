@@ -17,9 +17,12 @@ import { reduceToPath } from '../pipeline/reduce';
 import {
   type DeckScheduler, type SchedulerProgress, startDeckScheduler,
 } from '../pipeline/scheduler';
-import { DEFAULT_VOICE, type Narrator } from '../pipeline/tts';
+import {
+  DEFAULT_VOICE, deckAudioPath, draftFromEditedScript, draftFromNodeDeck, type Narrator,
+} from '../pipeline/tts';
+import type { JobStore } from '../pipeline/job';
 import { fileStore } from '../store/file-store';
-import { bookSlug, type LibraryEntry, type PathQuality } from '../store/library';
+import { audioFile, bookSlug, type LibraryEntry, type PathQuality } from '../store/library';
 import type { Library } from '../store/library-disk';
 import type { ChapterNote, NodeDeck, ParsedBook, Path, SourceKind } from '../types';
 import type { DeckStatus, Progress } from './progress';
@@ -42,6 +45,12 @@ export interface GeneratedBook {
   readonly settled: Promise<LibraryEntry | undefined>;
 }
 
+export interface AudioGenerationResult {
+  readonly complete: boolean;
+  readonly generated: number;
+  readonly failed: number;
+}
+
 export interface GenerateOptions {
   readonly generateAudio?: boolean;
   readonly signal?: AbortSignal;
@@ -56,6 +65,13 @@ export interface BookBuilder {
   ): Promise<GeneratedBook>;
   /** Pick a half-built book back up. False when there is nothing to resume. */
   resume(bookId: string): Promise<boolean>;
+  /** Synthesize audio for saved station scripts without rebuilding their slides. */
+  generateMissingAudio(
+    bookId: string,
+    onProgress?: (progress: SchedulerProgress) => void,
+  ): Promise<AudioGenerationResult>;
+  /** Persist an edited station script and synthesize only its replacement MP3. */
+  updateStationScript(bookId: string, nodeId: string, script: string): Promise<NodeDeck>;
   /** Build every failed station again, even in a book already marked complete. */
   retry(bookId: string): Promise<boolean>;
   /** Stop its build first, so an in-flight deck cannot land in a deleted directory. */
@@ -298,6 +314,130 @@ export function createBookBuilder(deps: BookBuilderDeps): BookBuilder {
         await deps.providerFor(bookId), await deckStore(bookId, budgetId), entry.audioEnabled ?? true,
       );
       return true;
+    },
+
+    async updateStationScript(bookId, nodeId, script) {
+      if (running.has(bookId)) throw new CairnError('generation_stopped', { id: bookId });
+      const entry = (await library.list()).find((item) => item.id === bookId);
+      if (!entry) throw new CairnError('book_not_listed', { id: bookId });
+
+      const path = await library.loadPath(bookId);
+      if (!path.nodes.some((node) => node.id === nodeId)) {
+        throw new CairnError('unknown_node', { id: nodeId });
+      }
+
+      const saved = await library.loadDeck(bookId, nodeId);
+      const draft = draftFromEditedScript(saved, script);
+      const voice = entry.voice ?? DEFAULT_VOICE;
+      const audioDir = join(library.cacheDir(bookId), 'audio');
+      const audioPath = join(audioDir, `${nodeId}-edit-${Date.now()}.mp3`);
+
+      await narrator.ensureReady();
+      const updated = await narrator.speak(draft, audioPath, { voice });
+      await library.installDeck(bookId, updated, audioDir);
+
+      const decks = await Promise.all(path.nodes.map((node) => library.loadDeck(bookId, node.id)));
+      const minutes = realMinutes(decks);
+      await library.rewritePath({ ...path, totalMinutes: minutes });
+      if (!await library.patchEntry(bookId, { minutes })) {
+        throw new CairnError('book_not_listed', { id: bookId });
+      }
+
+      return library.loadDeck(bookId, nodeId);
+    },
+
+    async generateMissingAudio(bookId, onProgress) {
+      if (running.has(bookId)) throw new CairnError('generation_stopped', { id: bookId });
+      const entry = (await library.list()).find((b) => b.id === bookId);
+      if (!entry) throw new CairnError('book_not_listed', { id: bookId });
+
+      const path = await library.loadPath(bookId);
+      if (path.nodes.length === 0) throw new CairnError('no_narration');
+
+      const saved = new Map<string, NodeDeck>();
+      const pending: Path['nodes'][number][] = [];
+      for (const node of path.nodes) {
+        const deck = await library.loadDeck(bookId, node.id);
+        saved.set(node.id, deck);
+        const audioExists = deck.audioPath !== undefined
+          && await Bun.file(join(library.root, audioFile(bookId, node.id))).exists();
+        if (!audioExists) pending.push(node);
+      }
+
+      const finish = async (): Promise<void> => {
+        const decks = await Promise.all(path.nodes.map((node) => library.loadDeck(bookId, node.id)));
+        for (const deck of decks) {
+          if (deck.audioPath === undefined
+            || !(await Bun.file(join(library.root, audioFile(bookId, deck.nodeId))).exists())) {
+            throw new CairnError('tts_failed', {}, `audio_install_incomplete:${deck.nodeId}`);
+          }
+        }
+        const minutes = realMinutes(decks);
+        await library.rewritePath({ ...path, totalMinutes: minutes });
+        if (!await library.patchEntry(bookId, {
+          audioEnabled: true, complete: true, built: path.nodes.length, minutes,
+        })) {
+          throw new CairnError('book_not_listed', { id: bookId });
+        }
+      };
+
+      if (pending.length === 0) {
+        await finish();
+        return { complete: true, generated: 0, failed: 0 };
+      }
+
+      await narrator.ensureReady();
+      const voice = entry.voice ?? DEFAULT_VOICE;
+      const audioDir = join(library.cacheDir(bookId), 'audio');
+      const cache = await fileStore<NodeDeck>(join(library.cacheDir(bookId), 'audio-backfill.json'));
+      const store: JobStore<NodeDeck> = {
+        async get(key) {
+          const cached = await cache.get(key);
+          if (!cached?.audioPath || !(await Bun.file(cached.audioPath).exists())) return undefined;
+          return cached;
+        },
+        put: (key, deck) => cache.put(key, deck),
+      };
+      const scheduler = startDeckScheduler({
+        nodes: pending,
+        store,
+        keyOf: (node) => deckKey(node, voice, true),
+        lookahead: 1,
+        build: async (node, signal) => {
+          const source = saved.get(node.id);
+          if (!source) throw new CairnError('unknown_node', { id: node.id });
+          const key = deckKey(node, voice, true);
+          return narrator.speak(draftFromNodeDeck(source), deckAudioPath(audioDir, key), { voice, signal });
+        },
+        onReady: async (deck, progress) => {
+          await library.installDeck(bookId, deck, audioDir);
+          onProgress?.(progress);
+        },
+        onFailed: (nodeId, error, progress) => {
+          deps.onDeckFailed?.(bookId, nodeId, error);
+          onProgress?.(progress);
+        },
+      });
+      const completion = (async (): Promise<AudioGenerationResult> => {
+        await scheduler.done;
+        const progress = scheduler.progress;
+        if (progress.failed > 0 || progress.ready < pending.length) {
+          return { complete: false, generated: progress.ready, failed: progress.failed };
+        }
+        await finish();
+        return { complete: true, generated: progress.ready, failed: 0 };
+      })();
+      const handle: Handle = {
+        scheduler,
+        settled: completion.then(() => undefined),
+        retryFailed: () => false,
+      };
+      running.set(bookId, handle);
+      try {
+        return await completion;
+      } finally {
+        if (running.get(bookId)?.scheduler === scheduler) running.delete(bookId);
+      }
     },
 
     async retry(bookId) {

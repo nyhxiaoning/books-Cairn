@@ -214,6 +214,45 @@ export function assembleDeck(
   };
 }
 
+export function draftFromNodeDeck(deck: NodeDeck): DraftDeck {
+  if (deck.narration.length === 0) throw new CairnError('tts_unaligned');
+  return {
+    nodeId: deck.nodeId,
+    sentences: deck.narration.map((cue) => cue.text),
+    slides: deck.slides.map(({ atMs, ...slide }) => {
+      const atSentence = deck.narration.findIndex((cue) => cue.startMs === atMs);
+      if (atSentence < 0) throw new CairnError('tts_unaligned');
+      return { slide, atSentence };
+    }),
+  };
+}
+
+export function draftFromEditedScript(deck: NodeDeck, script: string): DraftDeck {
+  const original = draftFromNodeDeck(deck);
+  const sentences = script
+    .replace(/\r\n?/gu, '\n')
+    .split('\n')
+    .flatMap((line) => line.match(/[^。！？!?….]+[。！？!?….]*|[。！？!?….]+/gu) ?? [])
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+
+  if (sentences.length === 0) throw new CairnError('tts_unaligned');
+
+  const remap = (atSentence: number): number => {
+    if (original.sentences.length < 2 || sentences.length < 2) return 0;
+    return Math.round(atSentence * (sentences.length - 1) / (original.sentences.length - 1));
+  };
+
+  return {
+    ...original,
+    sentences,
+    slides: original.slides.map((anchored) => ({
+      ...anchored,
+      atSentence: remap(anchored.atSentence),
+    })),
+  };
+}
+
 /** Build the same playable timeline without paying for an audio file. */
 export function estimateNarration(deck: DraftDeck, locale: ContentLocale): NodeDeck {
   let at = 0;

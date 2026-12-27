@@ -1,4 +1,4 @@
-English | [中文](./README.zh-CN.md)
+ English | [中文](./README.zh-CN.md)
 
 [![Release](https://img.shields.io/github/v/release/jiehaoZ/Cairn?label=release)](https://github.com/jiehaoZ/Cairn/releases)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%28untested%29-lightgrey)](#download)

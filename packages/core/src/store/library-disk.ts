@@ -35,6 +35,7 @@ export interface Library {
   remove(bookId: string): Promise<boolean>;
 
   loadPath(bookId: string): Promise<Path>;
+  loadDeck(bookId: string, nodeId: string): Promise<NodeDeck>;
   loadNotes(bookId: string): Promise<ChapterNote[]>;
   /** Chapter text stays out of what the player loads; anchored questions read it here. */
   loadChapter(bookId: string, idx: number): Promise<Chapter | undefined>;
@@ -216,6 +217,9 @@ export function openLibrary(root: string): Library {
     }),
 
     loadPath: (bookId) => json<Path>(bookFile(bookId, 'path.json')),
+    async loadDeck(bookId, nodeId) {
+      return JSON.parse(await readFile(at(deckFile(bookId, nodeId)), 'utf8')) as NodeDeck;
+    },
     loadNotes: (bookId) => json<ChapterNote[]>(bookFile(bookId, 'notes.json')),
     async loadChapter(bookId, idx) {
       const chapters = await json<Chapter[]>(bookFile(bookId, 'chapters.json')).catch(() => []);

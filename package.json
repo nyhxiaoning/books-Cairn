@@ -13,6 +13,7 @@
     "sync-worker:verify": "bun apps/sync-worker/scripts/verify.ts",
     "typecheck": "bun scripts/typecheck.ts",
     "add-book": "bun scripts/add-book.ts",
+    "generate-audio": "bun scripts/generate-audio.ts",
     "replay": "bun scripts/replay.ts",
     "eval": "bun scripts/eval.ts"
   },
