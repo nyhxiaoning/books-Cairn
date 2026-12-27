@@ -356,6 +356,13 @@ export function createHandlers({
       return result;
     },
 
+    async updateStationScript(params: {
+      bookId: string; nodeId: string; script: string;
+    }) {
+      if (!isBookId(params.bookId)) throw new Error('invalid_book_id');
+      return books.updateStationScript(params.bookId, params.nodeId, params.script);
+    },
+
     /** Write the webview-rendered slides document under exports/ and reveal it. */
     async exportSlides(params: { bookId: string; fileName: string; html: string }): Promise<{ path: string }> {
       if (!isBookId(params.bookId)) throw new Error('invalid_book_id');

@@ -4,6 +4,7 @@ import type { CatalogFile, CatalogPatch, CatalogSuggestionResult } from '@cairn/
 import type { LibraryEntry } from '@cairn/core/store/library';
 import type { ChatSession } from '@cairn/core/companion/types';
 import type { BookUniverse, UniverseRole } from '@cairn/core/universe/types';
+import type { NodeDeck } from '@cairn/core/types';
 import type { CompanionEvent } from './companion-events';
 import type { ContentLocale, ModelStatus, ShellSettingsValues, UiLocale } from './settings';
 import type { BookMeta, BookPreview, DeckStatus, Progress } from './types';
@@ -75,6 +76,10 @@ export type BunSchema = RPCSchema<{
      * are the next ones they will reach.
      */
     focusStation: { params: { bookId: string; nodeId: string }; response: null };
+    updateStationScript: {
+      params: { bookId: string; nodeId: string; script: string };
+      response: NodeDeck;
+    };
     /** Pick a half-built book back up when it is opened. */
     resumeBook: { params: { bookId: string }; response: boolean };
     /** Build the book's failed stations again. */

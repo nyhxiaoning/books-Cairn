@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exportFileName, audioPlan } from '@cairn/core/export/audio-plan';
-import { isBookId, type LibraryEntry } from '@cairn/core/store/library';
+import { audioFile, isBookId } from '@cairn/core/store/library';
 import type { Library } from '@cairn/core/store/library-disk';
 
 export class ExportError extends Error {
@@ -33,6 +33,11 @@ const FFMPEG_CANDIDATES = process.platform === 'darwin'
   ? ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', FFMPEG_FALLBACK]
   : [FFMPEG_FALLBACK];
 
+const errorCode = (cause: unknown): string | undefined =>
+  typeof cause === 'object' && cause !== null && 'code' in cause && typeof cause.code === 'string'
+    ? cause.code
+    : undefined;
+
 const resolveFfmpeg = async (override?: string): Promise<string> => {
   if (override) return override;
   for (const candidate of FFMPEG_CANDIDATES) {
@@ -62,7 +67,18 @@ export function createExportService(deps: {
       if (!isBookId(bookId)) throw new ExportError('book_not_listed');
       const path = await deps.library.loadPath(bookId);
       const installed = await deckReady(bookId);
-      const plan = audioPlan(path, installed, deps.library.root);
+      const installedAudio = new Set<string>();
+      for (const node of path.nodes) {
+        if (!installed.has(node.id)) continue;
+        try {
+          if ((await stat(join(deps.library.root, audioFile(bookId, node.id)))).isFile()) {
+            installedAudio.add(node.id);
+          }
+        } catch (cause) {
+          if (errorCode(cause) !== 'ENOENT') throw cause;
+        }
+      }
+      const plan = audioPlan(path, installedAudio, deps.library.root);
       if (plan.order.length === 0) throw new ExportError('no_audio');
 
       const ffmpeg = await resolveFfmpeg(deps.ffmpegPath);
@@ -75,19 +91,19 @@ export function createExportService(deps: {
       const listPath = join(tempDir, 'list.txt');
       try {
         await writeFile(listPath, plan.listText);
-        const proc = Bun.spawn([ffmpeg, '-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', outPath], {
-          stdout: 'ignore', stderr: 'pipe',
-        });
-        const exit = await proc.exited;
-        if (exit !== 0) {
-          const stderr = await new Response(proc.stderr).text();
-          // ENOENT from spawn surfaces as a non-zero exit with this signature.
-          if (stderr.includes('No such file') || exit === 127) throw new ExportError('ffmpeg_missing');
-          throw new ExportError('export_failed');
+        let proc: ReturnType<typeof Bun.spawn>;
+        try {
+          proc = Bun.spawn([ffmpeg, '-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', outPath], {
+            stdout: 'ignore', stderr: 'ignore',
+          });
+        } catch (cause) {
+          throw new ExportError(errorCode(cause) === 'ENOENT' ? 'ffmpeg_missing' : 'export_failed');
         }
+        const exit = await proc.exited;
+        if (exit !== 0) throw new ExportError('export_failed');
       } catch (cause) {
         if (cause instanceof ExportError) throw cause;
-        throw new ExportError('ffmpeg_missing');
+        throw new ExportError('export_failed');
       } finally {
         await rm(tempDir, { recursive: true, force: true });
       }

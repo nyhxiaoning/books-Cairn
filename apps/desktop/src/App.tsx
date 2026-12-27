@@ -19,7 +19,7 @@ import {
   listBooks, onCompanionEvent, onDeckStatus, onOpenSettings, markBookFinished, resumeBook, retryBook, setMenuLocale,
   suggestCatalogFor, patchCatalog, wereadStart,
   universeBuild, universeGet, universePatch,
-  exportAudio, exportSlides,
+  exportAudio, exportSlides, updateStationScript,
   syncBook,
 } from './bridge';
 import { shortcuts } from './shortcut';
@@ -77,6 +77,19 @@ export function App(): ReactElement {
   const [currentId, setCurrentId] = useState<string>();
   const [chat, setChat] = useState(() => emptyCompanionView(''));
   const [selection, setSelection] = useState<string>();
+  const [manuscriptDraft, setManuscriptDraft] = useState<{
+    readonly bookId: string;
+    readonly nodeId: string;
+    readonly original: string;
+    readonly script: string;
+  }>();
+  const [manuscriptSaving, setManuscriptSaving] = useState(false);
+  const [manuscriptError, setManuscriptError] = useState<{
+    readonly bookId: string;
+    readonly nodeId: string;
+    readonly message: string;
+  }>();
+  const [pendingStationId, setPendingStationId] = useState<string>();
 
   useEffect(() => {
     void (async () => {
@@ -179,11 +192,34 @@ export function App(): ReactElement {
     [path, currentId, place, fromWeread],
   );
 
+  const deck = node ? bundle?.decks.get(node.id) : undefined;
+  const savedScript = deck?.narration.map((cue) => cue.text).join('\n') ?? '';
+  const matchingDraft = manuscriptDraft
+    && manuscriptDraft.bookId === path?.bookId && manuscriptDraft.nodeId === node?.id
+    ? manuscriptDraft
+    : undefined;
+  const manuscriptScript = matchingDraft?.script ?? savedScript;
+  const manuscriptDirty = matchingDraft !== undefined && matchingDraft.script !== matchingDraft.original;
+  const manuscriptMessage = manuscriptError
+    && manuscriptError.bookId === path?.bookId && manuscriptError.nodeId === node?.id
+    ? manuscriptError.message
+    : undefined;
+
+  const selectStation = useCallback((nodeId: string) => {
+    if (nodeId === node?.id) return;
+    if (manuscriptDirty) {
+      setPendingStationId(nodeId);
+      return;
+    }
+    setPendingStationId(undefined);
+    setCurrentId(nodeId);
+  }, [node, manuscriptDirty]);
+
   const step = useCallback((delta: number) => {
     if (!path || !node) return;
     const next = path.nodes[node.idx + delta];
-    if (next) setCurrentId(next.id);
-  }, [path, node]);
+    if (next) selectStation(next.id);
+  }, [path, node, selectStation]);
 
   // Build what the reader is about to reach, not what follows where they began.
   // Keyed on the station and on whether anything is left to build — not on the
@@ -210,7 +246,7 @@ export function App(): ReactElement {
         (e.key === 'b' ? left : right).toggleCollapsed();
         return;
       }
-      if (e.target instanceof HTMLInputElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === 'ArrowDown') { e.preventDefault(); step(1); }
       if (e.key === 'ArrowUp') { e.preventDefault(); step(-1); }
     };
@@ -360,6 +396,43 @@ export function App(): ReactElement {
     setCatalog(next.catalog);
     return next.suggestion;
   }, []);
+
+  const saveManuscript = useCallback(async (): Promise<boolean> => {
+    if (!path || !node || !matchingDraft || !manuscriptDirty) return true;
+    if (manuscriptSaving) return false;
+    setManuscriptSaving(true);
+    setManuscriptError(undefined);
+    try {
+      const updated = await updateStationScript(path.bookId, node.id, matchingDraft.script);
+      const script = updated.narration.map((cue) => cue.text).join('\n');
+      setManuscriptDraft({
+        bookId: path.bookId,
+        nodeId: node.id,
+        original: script,
+        script,
+      });
+      reload();
+      return true;
+    } catch (cause) {
+      console.error('updateStationScript', cause);
+      setManuscriptError({
+        bookId: path.bookId,
+        nodeId: node.id,
+        message: errorText(payloadOf(cause), t),
+      });
+      return false;
+    } finally {
+      setManuscriptSaving(false);
+    }
+  }, [path, node, matchingDraft, manuscriptDirty, manuscriptSaving, reload, t]);
+
+  const switchToPendingStation = useCallback(() => {
+    if (!pendingStationId) return;
+    setManuscriptDraft(undefined);
+    setManuscriptError(undefined);
+    setCurrentId(pendingStationId);
+    setPendingStationId(undefined);
+  }, [pendingStationId]);
 
   const goHome = useCallback(() => {
     // Going back to the shelf is deliberate, so the next launch opens there too.
@@ -522,7 +595,7 @@ export function App(): ReactElement {
         path={path}
         decks={bundle.decks}
         currentId={node.id}
-        onPick={setCurrentId}
+        onPick={selectStation}
         books={books}
         onSwitchBook={(id) => { if (chat.pendingTurn) void chatCancel(chat.pendingTurn); openBook(id); setCurrentId(undefined); setChat(emptyCompanionView(id)); }}
         onDetails={() => openDetails(path.bookId)}
@@ -573,7 +646,7 @@ export function App(): ReactElement {
         onCancel={() => { if (chat.pendingTurn) void chatCancel(chat.pendingTurn); }}
         onJumpToChapter={(chapter) => {
           const target = path.nodes.find((item) => item.sourceChapters.includes(chapter));
-          if (target) setCurrentId(target.id);
+          if (target) selectStation(target.id);
           return target !== undefined;
         }}
         onOpenShelf={(id, nodeId) => { if (chat.pendingTurn) void chatCancel(chat.pendingTurn); openBook(id); setCurrentId(nodeId); setChat(emptyCompanionView(id)); }}
@@ -583,6 +656,35 @@ export function App(): ReactElement {
         modelChoices={companionModelChoices}
         modelDisabled={shell?.prefs.chatProvider === 'inherit'}
         onModelChange={(value) => { if (shell && shell.prefs.chatProvider !== 'inherit') shell.setPref('chatModel', value); }}
+        manuscript={{
+          script: manuscriptScript,
+          ready: deck !== undefined,
+          dirty: manuscriptDirty,
+          saving: manuscriptSaving,
+          ...(manuscriptMessage ? { error: manuscriptMessage } : {}),
+          ...(pendingStationId
+            ? { pendingStationTitle: path.nodes.find((item) => item.id === pendingStationId)?.title }
+            : {}),
+          onChange: (script) => {
+            setManuscriptDraft((current) => current?.bookId === path.bookId && current.nodeId === node.id
+              ? { ...current, script }
+              : { bookId: path.bookId, nodeId: node.id, original: savedScript, script });
+            setManuscriptError(undefined);
+          },
+          onSave: () => { void saveManuscript(); },
+          onCancel: () => {
+            setManuscriptDraft(undefined);
+            setManuscriptError(undefined);
+            setPendingStationId(undefined);
+          },
+          onSaveAndSwitch: () => {
+            void (async () => {
+              if (await saveManuscript()) switchToPendingStation();
+            })();
+          },
+          onDiscardAndSwitch: switchToPendingStation,
+          onKeepEditing: () => setPendingStationId(undefined),
+        }}
         collapsed={right.state.collapsed}
       />
 

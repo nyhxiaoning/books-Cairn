@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Library } from '@cairn/core/store/library-disk';
@@ -15,7 +15,10 @@ const path: Path = {
   stages: [], totalMinutes: 3, generatedAt: '2026-09-28T00:00:00Z',
 };
 
-async function library(audioNodes: readonly string[]): Promise<{ root: string; lib: Library }> {
+async function library(
+  audioNodes: readonly string[],
+  readyNodes: readonly string[] = audioNodes,
+): Promise<{ root: string; lib: Library }> {
   const root = await mkdtemp(join(tmpdir(), 'cairn-export-'));
   const audioDir = join(root, 'books', 'book-a', 'audio');
   await mkdir(audioDir, { recursive: true });
@@ -25,20 +28,17 @@ async function library(audioNodes: readonly string[]): Promise<{ root: string; l
     loadPath: async () => path,
     readDeckIndex: async () => ({
       total: path.nodes.length,
-      ready: [...audioNodes],
+      ready: [...readyNodes],
       failed: [],
-      complete: audioNodes.length === path.nodes.length,
+      complete: readyNodes.length === path.nodes.length,
     }),
   } as unknown as Library;
   return { root, lib };
 }
 
-test('concatenates installed audio through ffmpeg and writes to exports', async () => {
-  const { root, lib } = await library(['n0', 'n1']);
-  // A fake ffmpeg that concatenates the listed files' contents — proves the
-  // spawn arguments, the list file, and the output path without a real codec.
-  const fakeFfmpeg = join(root, 'fake-ffmpeg.sh');
-  await writeFile(fakeFfmpeg, `#!/bin/sh
+async function fakeFfmpeg(root: string): Promise<string> {
+  const path = join(root, 'fake-ffmpeg.sh');
+  await writeFile(path, `#!/bin/sh
 list=""
 out=""
 while [ $# -gt 0 ]; do
@@ -51,9 +51,14 @@ done
 : > "$out"
 grep "^file " "$list" | sed "s/^file '//;s/'$//" | while read -r f; do cat "$f" >> "$out"; done
 `);
-  const { chmod } = await import('node:fs/promises');
-  await chmod(fakeFfmpeg, 0o755);
-  const service = createExportService({ library: lib, dataDir: root, ffmpegPath: fakeFfmpeg, now: () => '2026-09-28' });
+  await chmod(path, 0o755);
+  return path;
+}
+
+test('concatenates installed audio through ffmpeg and writes to exports', async () => {
+  const { root, lib } = await library(['n0', 'n1']);
+  const ffmpegPath = await fakeFfmpeg(root);
+  const service = createExportService({ library: lib, dataDir: root, ffmpegPath, now: () => '2026-09-28' });
 
   const result = await service.exportAudio('book-a');
 
@@ -66,7 +71,39 @@ grep "^file " "$list" | sed "s/^file '//;s/'$//" | while read -r f; do cat "$f" 
 test('missing ffmpeg surfaces an actionable error', async () => {
   const { root, lib } = await library(['n0']);
   const service = createExportService({ library: lib, dataDir: root, ffmpegPath: join(root, 'nope'), now: () => '2026-09-28' });
-  await expect(service.exportAudio('book-a')).rejects.toThrow('ffmpeg');
+  await expect(service.exportAudio('book-a')).rejects.toThrow('ffmpeg_missing');
+  await rm(root, { recursive: true, force: true });
+});
+
+test('ready decks without MP3 files report no audio', async () => {
+  const { root, lib } = await library([], ['n0']);
+  const service = createExportService({
+    library: lib, dataDir: root, ffmpegPath: join(root, 'nope'), now: () => '2026-09-28',
+  });
+  await expect(service.exportAudio('book-a')).rejects.toThrow('no_audio');
+  await rm(root, { recursive: true, force: true });
+});
+
+test('exports available audio and reports ready stations with missing MP3 files', async () => {
+  const { root, lib } = await library(['n0'], ['n0', 'n1']);
+  const ffmpegPath = await fakeFfmpeg(root);
+  const service = createExportService({ library: lib, dataDir: root, ffmpegPath, now: () => '2026-09-28' });
+
+  const result = await service.exportAudio('book-a');
+
+  expect(result.missing).toEqual(['n1']);
+  expect(await readFile(result.path, 'utf8')).toBe('audio-n0');
+  await rm(root, { recursive: true, force: true });
+});
+
+test('ffmpeg input errors are not reported as a missing executable', async () => {
+  const { root, lib } = await library(['n0']);
+  const ffmpegPath = join(root, 'failing-ffmpeg.sh');
+  await writeFile(ffmpegPath, '#!/bin/sh\necho "No such file or directory" >&2\nexit 1\n');
+  await chmod(ffmpegPath, 0o755);
+  const service = createExportService({ library: lib, dataDir: root, ffmpegPath, now: () => '2026-09-28' });
+
+  await expect(service.exportAudio('book-a')).rejects.toThrow('export_failed');
   await rm(root, { recursive: true, force: true });
 });
 

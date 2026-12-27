@@ -6,6 +6,7 @@ import {
   emptyCatalog, type CatalogFile, type CatalogPatch, type CatalogSuggestionResult,
 } from '@cairn/core/catalog/types';
 import { LIBRARY_INDEX, type LibraryEntry } from '@cairn/core/store/library';
+import type { NodeDeck } from '@cairn/core/types';
 import type { BookUniverse } from '@cairn/core/universe/types';
 import { decodeError } from './shared/errors';
 import type {
@@ -197,6 +198,15 @@ export async function renameBook(bookId: string, title: string): Promise<Library
 export async function exportAudio(bookId: string): Promise<{ path: string; missing: readonly string[] }> {
   if (!inShell) throw offline('offline_delete');
   return (await connect()).request.exportAudio({ bookId }, ANSWER_LIMIT).catch(rethrow);
+}
+
+export async function updateStationScript(
+  bookId: string,
+  nodeId: string,
+  script: string,
+): Promise<NodeDeck> {
+  if (!inShell) throw offline('offline_generate');
+  return (await connect()).request.updateStationScript({ bookId, nodeId, script }, ANSWER_LIMIT).catch(rethrow);
 }
 
 export async function exportSlides(bookId: string, fileName: string, html: string): Promise<{ path: string }> {
