@@ -20,7 +20,9 @@ import { shortcuts } from './shortcut';
  * shelf below it is for walking a path again, and nothing opens until it is picked.
  */
 export function Home({
-  books, catalog, base, onAdd, onOpen, onDetails, onEditCatalog, onBuildUniverse, onExportAudio, onExportSlides, onRenamed, onDelete, onSettings, onSyncBook, syncingBookId,
+  books, catalog, base, onAdd, onOpen, onDetails, onEditCatalog, onBuildUniverse,
+  onExportAudio, onExportSlides, onRenamed, onDelete, onSettings, onSyncBook,
+  syncingBookId, exportingAudioBookId,
 }: {
   books: readonly LibraryEntry[];
   catalog: CatalogFile;
@@ -39,6 +41,7 @@ export function Home({
   onDelete?: (bookId: string) => Promise<void>;
   onSyncBook?: (bookId: string) => Promise<void>;
   syncingBookId?: string;
+  exportingAudioBookId?: string;
   onSettings: () => void;
 }): ReactElement {
   const t = useT();
@@ -153,6 +156,8 @@ export function Home({
                 {...(onEditCatalog ? { onEditCatalog } : {})}
                 {...(onBuildUniverse ? { onBuildUniverse } : {})}
                 {...(onExportAudio ? { onExportAudio } : {})}
+                exportingAudio={exportingAudioBookId === b.id}
+                audioExportBusy={exportingAudioBookId !== undefined}
                 {...(onExportSlides ? { onExportSlides } : {})}
                 {...(onRenamed ? { onRename: setRenaming } : {})}
                 {...(onDelete ? { onDelete } : {})}

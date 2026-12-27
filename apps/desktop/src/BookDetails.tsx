@@ -14,7 +14,8 @@ const SECTIONS: readonly DetailsSection[] = ['overview', 'universe', 'experts', 
 export function BookDetails({
   book, meta, record, base, section = 'overview', focusCatalogEditor = false,
   universeState = { status: 'empty' }, onBuildUniverse = () => undefined,
-  onPatchUniverse = () => undefined, onExportAudio, onExportSlides, onEditCatalog, onClose,
+  onPatchUniverse = () => undefined, onExportAudio, exportingAudio, audioExportBusy,
+  onExportSlides, onEditCatalog, onClose,
 }: {
   book: LibraryEntry;
   meta?: BookMeta;
@@ -26,6 +27,8 @@ export function BookDetails({
   onBuildUniverse?: () => void | Promise<void>;
   onPatchUniverse?: (change: UniverseChange) => void | Promise<void>;
   onExportAudio?: () => void | Promise<void>;
+  exportingAudio?: boolean;
+  audioExportBusy?: boolean;
   onExportSlides?: () => void | Promise<void>;
   onEditCatalog: () => void;
   onClose: () => void;
@@ -84,7 +87,10 @@ export function BookDetails({
             {meta?.intro && <p className="details-intro">{meta.intro}</p>}
             <div className="details-export-row">
               <button ref={editCatalog} type="button" className="shelf-act" onClick={onEditCatalog}>{t.details.editCatalog}</button>
-              {onExportAudio && <button type="button" className="shelf-act" onClick={() => void onExportAudio()}>{t.details.exportAudio}</button>}
+              {onExportAudio && <button type="button" className="shelf-act" disabled={audioExportBusy}
+                onClick={() => void onExportAudio()}>
+                {exportingAudio ? t.details.exportingAudio : t.details.exportAudio}
+              </button>}
               {onExportSlides && <button type="button" className="shelf-act" onClick={() => void onExportSlides()}>{t.details.exportSlides}</button>}
             </div>
           </div>

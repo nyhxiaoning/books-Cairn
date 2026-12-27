@@ -13,8 +13,10 @@ Keep the existing whole-book MP3 export service, ffmpeg concatenation, and outpu
 Route both audio-export entry points through one renderer handler that owns pending, success,
 and failure state. Track the book id currently being exported. As soon as export starts, show
 a localized in-progress label and disable that book's audio-export actions in both the book
-details panel and shelf menu. Catch and log rejection once, surface its localized error through
-the existing notice, and clear the pending state in `finally`.
+details panel and shelf menu. Keep the shelf menu open while its audio export is pending so the
+menu item itself remains visible; close it when the export settles. Catch and log rejection once,
+surface its localized error through the existing notice, and clear the pending state in
+`finally`.
 
 On success, retain the existing result notice with the output path and any skipped stations.
 On failure, show a localized failure title and the existing localized error text rather than

@@ -45,7 +45,11 @@ export function App(): ReactElement {
   const [details, setDetails] = useState<DetailsTarget>();
   const [editingCatalog, setEditingCatalog] = useState<string>();
   const [focusCatalogEditor, setFocusCatalogEditor] = useState(false);
-  const [exportNotice, setExportNotice] = useState<{ readonly path: string; readonly missing?: number }>();
+  const [exportingAudioBookId, setExportingAudioBookId] = useState<string>();
+  const [exportNotice, setExportNotice] = useState<
+    | { readonly status: 'success'; readonly path: string; readonly missing?: number }
+    | { readonly status: 'error'; readonly path: string }
+  >();
   const [detailsMeta, setDetailsMeta] = useState<Readonly<Record<string, BookMeta>>>({});
   const [universeView, setUniverseView] = useState<{
     readonly bookId: string;
@@ -315,10 +319,23 @@ export function App(): ReactElement {
   }, [t]);
 
   const exportBookAudio = useCallback(async (id: string) => {
+    if (exportingAudioBookId !== undefined) return;
     setExportNotice(undefined);
-    const result = await exportAudio(id);
-    setExportNotice({ path: result.path, ...(result.missing.length > 0 ? { missing: result.missing.length } : {}) });
-  }, []);
+    setExportingAudioBookId(id);
+    try {
+      const result = await exportAudio(id);
+      setExportNotice({
+        status: 'success',
+        path: result.path,
+        ...(result.missing.length > 0 ? { missing: result.missing.length } : {}),
+      });
+    } catch (cause) {
+      console.error('exportAudio', cause);
+      setExportNotice({ status: 'error', path: errorText(payloadOf(cause), t) });
+    } finally {
+      setExportingAudioBookId(undefined);
+    }
+  }, [exportingAudioBookId, t]);
 
   const exportBookSlides = useCallback(async (id: string) => {
     setExportNotice(undefined);
@@ -328,8 +345,8 @@ export function App(): ReactElement {
     const html = await renderSlidesHtml(target.path, target.decks);
     if (!html) throw new CairnError('no_audio');
     const result = await exportSlides(id, exportFileName(target.path.title, new Date().toISOString().slice(0, 10), 'html'), html);
-    setExportNotice({ path: result.path });
-  }, [bundle, t]);
+    setExportNotice({ status: 'success', path: result.path });
+  }, [bundle]);
 
   const saveCatalog = useCallback(async (id: string, patch: CatalogPatch) => {
     const next = await patchCatalog(id, patch);
@@ -361,10 +378,10 @@ export function App(): ReactElement {
       {exportNotice && (
         <div className="modal-scrim" onClick={() => setExportNotice(undefined)}>
           <div className="modal export-notice" role="alertdialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
-            <h2>{t.home.exportDone}</h2>
-            <p className="modal-hint">{t.home.exportWhere}</p>
+            <h2>{exportNotice.status === 'error' ? t.home.exportFailed : t.home.exportDone}</h2>
+            {exportNotice.status === 'success' && <p className="modal-hint">{t.home.exportWhere}</p>}
             <p className="export-path">{exportNotice.path}</p>
-            {exportNotice.missing !== undefined && (
+            {exportNotice.status === 'success' && exportNotice.missing !== undefined && (
               <p className="modal-hint">{t.home.exportPartial(exportNotice.missing)}</p>
             )}
             <div className="details-actions">
@@ -401,6 +418,8 @@ export function App(): ReactElement {
           onBuildUniverse={() => buildUniverse(details.bookId)}
           onPatchUniverse={(change) => patchUniverse(details.bookId, change)}
           onExportAudio={() => exportBookAudio(details.bookId)}
+          exportingAudio={exportingAudioBookId === details.bookId}
+          audioExportBusy={exportingAudioBookId !== undefined}
           onExportSlides={() => exportBookSlides(details.bookId)}
           onEditCatalog={() => {
             setFocusCatalogEditor(false);
@@ -443,14 +462,12 @@ export function App(): ReactElement {
             setBooks(await listBooks());
           }, syncingBookId: shell?.sync.status.state === 'syncing' ? shell.sync.status.progress?.currentBookId : undefined } : {})}
           onRenamed={(entry) => setBooks((list) => list.map((b) => (b.id === entry.id ? entry : b)))}
+          exportingAudioBookId={exportingAudioBookId}
           {...(inShell ? {
-            onExportAudio: (id: string) => { exportBookAudio(id).catch((cause: unknown) => {
-              console.error('exportAudio', cause);
-              setExportNotice({ path: errorText(payloadOf(cause), t), missing: undefined });
-            }); },
-            onExportSlides: (id: string) => { exportBookSlides(id).catch((cause: unknown) => {
+            onExportAudio: (id: string) => { void exportBookAudio(id); },
+            onExportSlides: (id: string) => { void exportBookSlides(id).catch((cause: unknown) => {
               console.error('exportSlides', cause);
-              setExportNotice({ path: errorText(payloadOf(cause), t) });
+              setExportNotice({ status: 'error', path: errorText(payloadOf(cause), t) });
             }); },
           } : {})}
           onSettings={() => setSettingsOpen(true)}

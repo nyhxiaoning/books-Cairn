@@ -4,7 +4,8 @@ import { errorText, useT } from '@cairn/ui';
 import { payloadOf } from '@cairn/core/errors';
 
 export function BookActions({
-  bookId, title, onDetails, onEditCatalog, onBuildUniverse, onExportAudio, onExportSlides, onRename, onDelete, onSync, syncing,
+  bookId, title, onDetails, onEditCatalog, onBuildUniverse, onExportAudio, exportingAudio, audioExportBusy,
+  onExportSlides, onRename, onDelete, onSync, syncing,
 }: {
   bookId: string;
   title: string;
@@ -12,6 +13,8 @@ export function BookActions({
   onEditCatalog?: (bookId: string) => void;
   onBuildUniverse?: (bookId: string) => void;
   onExportAudio?: (bookId: string) => void | Promise<void>;
+  exportingAudio?: boolean;
+  audioExportBusy?: boolean;
   onExportSlides?: (bookId: string) => void | Promise<void>;
   /** Put the row into inline rename; Home owns the editing state. */
   onRename?: (bookId: string) => void;
@@ -28,6 +31,7 @@ export function BookActions({
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const items = useRef<(HTMLButtonElement | null)[]>([]);
+  const wasExportingAudio = useRef(false);
   const menuId = useId();
 
   const close = useCallback((restoreFocus = true) => {
@@ -35,12 +39,17 @@ export function BookActions({
     if (restoreFocus) trigger.current?.focus();
   }, []);
 
-  const actions: Array<{ label: string; run: () => void; danger?: boolean; disabled?: boolean }> = [
+  const actions: Array<{ label: string; run: () => void; danger?: boolean; disabled?: boolean; keepOpen?: boolean }> = [
     ...(onSync ? [{ label: syncing ? t.home.syncing : t.home.syncBook, run: () => { void onSync(bookId).catch((cause) => console.error('book sync failed', cause)); }, disabled: syncing }] : []),
     ...(onDetails ? [{ label: t.home.bookDetails, run: () => onDetails(bookId) }] : []),
     ...(onBuildUniverse ? [{ label: t.home.buildUniverse, run: () => onBuildUniverse(bookId) }] : []),
     ...(onEditCatalog ? [{ label: t.home.editCatalog, run: () => onEditCatalog(bookId) }] : []),
-    ...(onExportAudio ? [{ label: t.home.exportAudio, run: () => void onExportAudio(bookId) }] : []),
+    ...(onExportAudio ? [{
+      label: exportingAudio ? t.home.exportingAudio : t.home.exportAudio,
+      run: () => void onExportAudio(bookId),
+      disabled: audioExportBusy,
+      keepOpen: true,
+    }] : []),
     ...(onExportSlides ? [{ label: t.home.exportSlides, run: () => void onExportSlides(bookId) }] : []),
     ...(onRename ? [{ label: t.home.rename, run: () => onRename(bookId) }] : []),
     ...(onDelete ? [{ label: t.home.delete, run: () => setConfirming(true), danger: true }] : []),
@@ -55,6 +64,17 @@ export function BookActions({
     setActive(0);
     items.current[0]?.focus();
   }, [open]);
+
+  useEffect(() => {
+    if (exportingAudio) {
+      wasExportingAudio.current = true;
+      return;
+    }
+    if (wasExportingAudio.current) {
+      wasExportingAudio.current = false;
+      if (open) close();
+    }
+  }, [close, exportingAudio, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -88,9 +108,10 @@ export function BookActions({
       const index = items.current.findIndex((item) => item === event.target);
       if (index < 0) return;
       event.preventDefault();
-      if (actions[index]?.disabled) return;
-      actions[index]?.run();
-      close(false);
+      const action = actions[index];
+      if (action?.disabled) return;
+      action?.run();
+      if (!action?.keepOpen) close(false);
     }
   };
 
@@ -152,7 +173,7 @@ export function BookActions({
               onClick={(event) => {
                 event.stopPropagation();
                 action.run();
-                close(false);
+                if (!action.keepOpen) close(false);
               }}
             >
               {action.label}
